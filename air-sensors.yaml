@@ -1,0 +1,30 @@
+# Optional: BME280 (temperature, humidity, pressure) and SGP41 (air quality) on I2C, both at 3.3 V.
+# Turned on by the `air:` line under `packages:` in rf-controller.yaml.
+
+i2c:
+  sda: GPIO5
+  scl: GPIO6
+  scan: true
+
+sensor:
+  - platform: bme280_i2c
+    # 0x76 on most small boards; try 0x77 if the log says it isn't found.
+    address: 0x76
+    update_interval: 30s
+    temperature:
+      name: Temperature
+      id: air_temperature
+    humidity:
+      name: Humidity
+      id: air_humidity
+    pressure:
+      name: Pressure
+
+  - platform: sgp4x
+    voc_index:
+      name: VOC index
+    nox_index:
+      name: NOx index
+    compensation:
+      temperature_source: air_temperature
+      humidity_source: air_humidity

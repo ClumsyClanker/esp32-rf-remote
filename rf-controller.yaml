@@ -1,0 +1,424 @@
+# ESP32 RF remote: copies simple 433 MHz remotes. For ESPHome, ESP32-C3 SuperMini.
+#
+# Adapted from a working build. The receiver settings and the counter logic come from it. Learning
+# mode and the three send actions as written here have not been tried on hardware yet, so test
+# them on your own device.
+#
+# Receive: turn on "Learning mode" and every decoded press is published to Home Assistant and
+#   logged, so you can record your own remote (see tools/analyze_captures.py).
+# Send, three ways, all callable from Home Assistant without reflashing:
+#   send_code            fixed-code remotes: replay the bits you recorded
+#   send_raw             remotes rc_switch can't decode: replay the raw timings
+#   send_counter_button  remotes that add a press counter and a check digit (worked example)
+#
+# Your own buttons and codes go in my-buttons.yaml, which git ignores. Keep them out of this file.
+
+packages:
+  # Copy my-buttons.example.yaml to my-buttons.yaml first.
+  my_buttons: !include my-buttons.yaml
+  # Optional air sensors (BME280 + SGP41). Uncomment to add them.
+  # air: !include air-sensors.yaml
+
+substitutions:
+  name: rf-controller
+  friendly_name: RF controller
+  rx_pin: GPIO3
+  tx_pin: GPIO4
+  # Frames sent per press. Most remotes repeat a frame 4 to 10 times.
+  frame_repeats: "6"
+  # Learning mode ignores raw frames with fewer pulses than this as noise. A bit is 2 pulses, so
+  # 24 lets 12-bit remotes through.
+  raw_min_pulses: "24"
+
+esphome:
+  name: ${name}
+  friendly_name: ${friendly_name}
+  # The version this was compiled with. Older ones may work but are untested.
+  min_version: 2026.12.2
+
+esp32:
+  board: esp32-c3-devkitm-1
+  framework:
+    type: esp-idf
+
+logger:
+  level: DEBUG
+  logs:
+    # ESPHome logs every code it decodes under this tag. Learning mode turns it on.
+    remote.rc_switch: NONE
+
+ota:
+  - platform: esphome
+    password: !secret ota_password
+
+wifi:
+  ssid: !secret wifi_ssid
+  password: !secret wifi_password
+  # Fallback hotspot, for when the WiFi above can't be reached.
+  ap:
+    ssid: "RF Controller Setup"
+    password: !secret ap_password
+
+captive_portal:
+
+api:
+  encryption:
+    key: !secret api_key
+  # By default the board restarts after 15 minutes without Home Assistant, which would lose the
+  # press counters. After 15 minutes without WiFi it still does: that can fix a stuck connection.
+  reboot_timeout: 0s
+  # In Home Assistant these are esphome.rf_controller_send_code and so on.
+  # A send that arrives while another is still on the air waits for it to finish. That holds up
+  # the whole device, so send_raw and send_frame refuse bursts longer than 1 second.
+  actions:
+    # code: the bits as text, e.g. "010110100101101001010001". pulse_us: usually 250 to 400.
+    - action: send_code
+      variables:
+        code: string
+        pulse_us: int
+      then:
+        - script.execute:
+            id: send_frame
+            code: !lambda return std::string(code.c_str(), code.size());
+            pulse_us: !lambda return pulse_us;
+
+    # timings: microseconds, on and off in turn, starting with on. Positive = on, negative = off,
+    # each at most 30000. gap_us: silence after each repeat.
+    - action: send_raw
+      variables:
+        timings: int[]
+        gap_us: int
+        repeats: int
+      then:
+        - if:
+            condition:
+              lambda: |-
+                App.feed_wdt();  // several sends in a row wait for each other, up to 1 s each
+                if (timings.size() < 1 || timings.size() > 400) return false;
+                if (gap_us < 1 || gap_us > 30000 || repeats < 1 || repeats > 20) return false;
+                if (timings.size() * repeats > 2000) return false;
+                int64_t burst_us = gap_us;
+                for (size_t i = 0; i < timings.size(); i++) {
+                  int32_t value = timings[i];
+                  if (value < -30000 || value > 30000) return false;
+                  if (i % 2 == 0 ? value <= 0 : value >= 0) return false;
+                  burst_us += value > 0 ? value : -value;
+                }
+                return burst_us * repeats <= 1000000;
+            then:
+              - remote_transmitter.transmit_raw:
+                  code: !lambda |-
+                    // Drop a trailing "off" from the recording; gap_us replaces it.
+                    size_t count = timings.size() % 2 == 0 ? timings.size() - 1 : timings.size();
+                    std::vector<int32_t> out;
+                    out.reserve((count + 1) * repeats);
+                    for (int k = 0; k < repeats; k++) {
+                      for (size_t i = 0; i < count; i++) out.push_back(timings[i]);
+                      out.push_back(-gap_us);
+                    }
+                    return out;
+            else:
+              - logger.log:
+                  level: WARN
+                  format: "send_raw refused: check timings (on first, alternating, 30 ms each), gap_us, repeats and the 1 s total"
+
+    # remote_id: 20 bits. btn: button 0 to 15, plus 16 if the second-function flag is set.
+    # (ESPHome doesn't accept "button" as a variable name.)
+    - action: send_counter_button
+      variables:
+        remote_id: int
+        btn: int
+      then:
+        - script.execute:
+            id: send_counter_button
+            remote_id: !lambda return remote_id;
+            btn: !lambda return btn;
+
+switch:
+  # Off after every restart and after 15 minutes. These receivers hear the neighbors' remotes
+  # too, so received codes are only published and logged while this is on.
+  - platform: template
+    id: learning
+    name: Learning mode
+    icon: mdi:record-rec
+    entity_category: config
+    optimistic: true
+    restore_mode: ALWAYS_OFF
+    turn_on_action:
+      - logger.set_level:
+          tag: remote.rc_switch
+          level: INFO
+      # Turning the switch off or on again cancels this wait.
+      - delay: 15min
+      - switch.turn_off: learning
+    turn_off_action:
+      - logger.set_level:
+          tag: remote.rc_switch
+          level: NONE
+
+globals:
+  # Presses heard in learning mode since boot, and what the last one was. A press is a run of
+  # frames with at most 400 ms between them; stray codes in between don't make it longer.
+  - id: press_count
+    type: uint32_t
+  - id: last_frame_ms
+    type: uint32_t
+  - id: last_code
+    type: uint64_t
+  # Counter remotes: the last counter of up to 16 remotes, oldest first. Filled by our own sends
+  # and by real presses we hear. Each entry: bit 31 = we have sent to it, bits 8-27 = remote ID,
+  # bits 0-2 = counter. Lost on reboot: until the real remote has been heard again, the first
+  # send starts at 0 and may repeat the counter the fan saw last.
+  - id: rf_counters
+    type: std::vector<uint32_t>
+  # The last raw frame read as 32 bits, or all ones if it had another length.
+  - id: raw_bits
+    type: uint64_t
+  # Whether we are sending, and when the last send ended.
+  - id: tx_busy
+    type: bool
+  - id: tx_end_ms
+    type: uint32_t
+
+text_sensor:
+  - platform: template
+    id: last_rf_code
+    name: Last RF code
+    icon: mdi:remote
+  - platform: template
+    id: last_rf_raw
+    name: Last RF raw
+    icon: mdi:sine-wave
+
+remote_receiver:
+  pin: ${rx_pin}
+  dump: rc_switch
+  # Cheap receivers stretch pulses, so this is looser than the 25% default. Lower it if one
+  # button decodes to different codes at random.
+  tolerance: 50%
+  # Must be shorter than your remote's short pulse (often 250 to 400 us).
+  filter: 150us
+  # Must be longer than the longest pulse inside a frame and shorter than the gap between frames.
+  idle: 6ms
+  on_rc_switch:
+    then:
+      - lambda: |-
+          if (!id(learning).state) return;
+          uint32_t now = millis();
+          // Remotes repeat their frame, noise hardly ever does. So only a code that was also one
+          // of the last two, at most 400 ms ago, keeps a press going.
+          static struct { uint64_t code; uint32_t ms; } recent[2] = {};
+          bool repeated = false;
+          for (auto &seen : recent) {
+            if (seen.ms != 0 && seen.code == x.code && now - seen.ms <= 400) repeated = true;
+          }
+          recent[1] = recent[0];
+          recent[0] = {x.code, now};
+          bool new_press = id(press_count) == 0 || (!repeated && now - id(last_frame_ms) > 400);
+          if (new_press || repeated) id(last_frame_ms) = now;
+          if (new_press) id(press_count)++;
+          std::string s = str_sprintf("press %u protocol %u code 0x%llx",
+                                      (unsigned) id(press_count), (unsigned) x.protocol,
+                                      (unsigned long long) x.code);
+          // Log once per press, not once per repeated frame.
+          if (new_press || x.code != id(last_code)) {
+            id(last_code) = x.code;
+            ESP_LOGI("rf", "%s", s.c_str());
+          }
+          // The sensor only gets repeated codes, so noise doesn't fill Home Assistant's history.
+          // A remote that sends one frame per press is only in the log. The press number makes two
+          // presses of a fixed code show up as two states.
+          static uint32_t shown_press = 0;
+          static uint64_t shown_code = 0;
+          if (repeated && (id(press_count) != shown_press || x.code != shown_code)) {
+            shown_press = id(press_count);
+            shown_code = x.code;
+            id(last_rf_code).publish_state(s);
+          }
+      # Counter remotes only, also with learning mode off: when someone uses the real remote,
+      # remember its counter so our next send doesn't repeat it. Our own transmitter is heard too:
+      # skip that, because a late echo would set the counter back.
+      - lambda: |-
+          if (id(tx_busy) || millis() - id(tx_end_ms) < 300) return;
+          // x has no bit count, and a short or damaged frame can pass the check digit by chance.
+          // So the code must equal all 32 bits of the raw frame, which on_raw below has stored.
+          // shortcut: relies on on_raw running first for each frame, as in ESPHome 2026.12. Use
+          // the bit count instead when ESPHome passes it on.
+          if (x.protocol != 1 || x.code != id(raw_bits)) return;
+          uint32_t v = (uint32_t) x.code;
+          uint32_t check = 0;
+          for (int i = 0; i < 32; i += 4) check ^= (v >> i) & 0xF;
+          if (check != ${counter_check}) return;
+          id(remember_counter).execute(v >> 12, (v >> 4) & 7, false);
+  on_raw:
+    then:
+      # For the counter code above: 32 bits are 64 pulses, plus the sync pulse and the silence
+      # after it. A 1 is longer on than off.
+      - lambda: |-
+          id(raw_bits) = UINT64_MAX;
+          if (x.size() != 66) return;
+          uint32_t v = 0;
+          for (size_t i = 0; i < 64; i += 2) v = (v << 1) | (x[i] > -x[i + 1] ? 1 : 0);
+          id(raw_bits) = v;
+      # The log gets the whole frame in pieces, the sensor gets what fits in Home Assistant's
+      # 255 characters.
+      - lambda: |-
+          if (!id(learning).state || x.size() < ${raw_min_pulses}) return;
+          uint32_t now = millis();
+          std::string shown = str_sprintf("n=%u:", (unsigned) x.size());
+          std::string line;
+          size_t start = 0;
+          bool full = false;
+          for (size_t i = 0; i < x.size(); i++) {
+            std::string part = str_sprintf(" %d", (int) x[i]);
+            if (shown.size() + part.size() > 250) full = true;
+            if (!full) shown += part;
+            line += part;
+            if (line.size() > 180 || i + 1 == x.size()) {
+              ESP_LOGD("rf", "raw t=%u n=%u from=%u:%s", (unsigned) now, (unsigned) x.size(),
+                       (unsigned) start, line.c_str());
+              line.clear();
+              start = i + 1;
+            }
+          }
+          // At most two updates a second, so noise doesn't fill Home Assistant's history.
+          static uint32_t published_ms = 0;
+          if (now - published_ms < 500) return;
+          published_ms = now;
+          id(last_rf_raw).publish_state(shown);
+
+remote_transmitter:
+  pin: ${tx_pin}
+  # 433 MHz modules make their own carrier, so the pin is simply on or off.
+  carrier_duty_percent: 100%
+  non_blocking: true
+  on_transmit:
+    then:
+      - lambda: id(tx_busy) = true;
+  on_complete:
+    then:
+      - lambda: |-
+          id(tx_busy) = false;
+          id(tx_end_ms) = millis();
+
+script:
+  # Sends protocol 1 style bits: 0 = short on, long off (1:3); 1 = long on, short off (3:1).
+  # On the air: one sync, then every frame followed by its own sync, with no extra pause. A sync
+  # is one short pulse on and 31 off.
+  - id: send_frame
+    mode: queued
+    parameters:
+      code: string
+      pulse_us: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              App.feed_wdt();  // several sends in a row wait for each other, up to 1 s each
+              if (code.empty() || code.size() > 64) return false;
+              if (code.find_first_not_of("01") != std::string::npos) return false;
+              if (pulse_us < 100 || pulse_us > 1000) return false;
+              // A bit lasts 4 pulses, a sync 32.
+              int64_t pulses = 32 + (int64_t) (code.size() * 4 + 32) * ${frame_repeats};
+              return pulses * pulse_us <= 1000000;
+          then:
+            - remote_transmitter.transmit_raw:
+                code: !lambda |-
+                  const int32_t t = pulse_us;
+                  std::vector<int32_t> out;
+                  out.reserve(2 + (code.size() * 2 + 2) * ${frame_repeats});
+                  out.push_back(t);
+                  out.push_back(-31 * t);
+                  for (int k = 0; k < ${frame_repeats}; k++) {
+                    for (char bit : code) {
+                      out.push_back(bit == '1' ? 3 * t : t);
+                      out.push_back(bit == '1' ? -t : -3 * t);
+                    }
+                    out.push_back(t);
+                    out.push_back(-31 * t);
+                  }
+                  return out;
+          else:
+            - logger.log:
+                level: WARN
+                format: "send_frame refused: code is 1 to 64 characters of 0 and 1, pulse_us 100 to 1000, at most 1 s in total"
+
+  # Stores the last counter of a remote and moves it to the end of the list.
+  - id: remember_counter
+    parameters:
+      remote: int
+      counter: int
+      sent: bool
+    then:
+      - lambda: |-
+          const uint32_t SENT = 0x80000000;
+          auto &list = id(rf_counters);
+          uint32_t entry = ((uint32_t) remote << 8) | (uint32_t) counter | (sent ? SENT : 0);
+          for (size_t i = 0; i < list.size(); i++) {
+            if (((list[i] & ~SENT) >> 8) != (uint32_t) remote) continue;
+            entry |= list[i] & SENT;
+            list.erase(list.begin() + i);
+            break;
+          }
+          if (list.size() >= 16) {
+            // Full: drop the oldest remote we never sent to. If we sent to all of them, only
+            // another send may push out the oldest.
+            size_t drop = 0;
+            while (drop < list.size() && (list[drop] & SENT)) drop++;
+            if (drop == list.size()) {
+              if (!sent) return;
+              drop = 0;
+            }
+            list.erase(list.begin() + drop);
+          }
+          list.push_back(entry);
+
+  # Worked example: a remote whose code changes on every press, but predictably.
+  # 32 bits, written as 8 hex digits:
+  #   RRRRR  remote ID (20 bits)
+  #   B      button (4 bits)
+  #   C      top bit = second-function flag (part of the button),
+  #          low 3 bits = press counter: +1 per press, 7 wraps to 0
+  #   K      check digit, chosen so that XOR of all 8 digits is always the same value
+  #          (counter_check in my-buttons.yaml)
+  # Replaying a recording repeats an old counter, which the device may ignore. On the remote this
+  # was tested with, two things together made sending reliable: the next counter with a matching
+  # check digit, and the sync after every frame (see send_frame).
+  - id: send_counter_button
+    mode: queued
+    parameters:
+      remote_id: int
+      btn: int
+    then:
+      - if:
+          condition:
+            lambda: |-
+              if (remote_id < 0 || remote_id > 0xFFFFF || btn < 0 || btn > 0x1F) return false;
+              // The limits of send_frame for 32 bits. Checked here too, because a refused send
+              // must not use up a counter.
+              const int64_t pulse_us = ${counter_pulse_us};
+              if (pulse_us < 100 || pulse_us > 1000) return false;
+              return (32 + (int64_t) (32 * 4 + 32) * ${frame_repeats}) * pulse_us <= 1000000;
+          then:
+            - script.execute:
+                id: send_frame
+                pulse_us: !lambda return ${counter_pulse_us};
+                code: !lambda |-
+                  uint32_t remote = remote_id;
+                  uint32_t counter = 0;
+                  for (uint32_t entry : id(rf_counters)) {
+                    if (((entry >> 8) & 0xFFFFF) == remote) counter = ((entry & 7) + 1) & 7;
+                  }
+                  id(remember_counter).execute(remote, counter, true);
+                  uint32_t flag = (btn & 0x10) ? 8 : 0;
+                  uint32_t v = (remote << 12) | ((uint32_t) (btn & 0xF) << 8) | ((flag | counter) << 4);
+                  uint32_t check = ${counter_check};
+                  for (int i = 4; i < 32; i += 4) check ^= (v >> i) & 0xF;
+                  v |= check & 0xF;
+                  std::string bits;
+                  for (int i = 31; i >= 0; i--) bits += ((v >> i) & 1) ? '1' : '0';
+                  return bits;
+          else:
+            - logger.log:
+                level: WARN
+                format: "send_counter_button refused: remote_id is 0 to 0xFFFFF, btn 0 to 0x1F, counter_pulse_us 100 to 1000, at most 1 s in total"

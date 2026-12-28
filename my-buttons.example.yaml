@@ -1,0 +1,45 @@
+# Copy to my-buttons.yaml and put your own buttons there. my-buttons.yaml is in .gitignore:
+# never commit it, because anyone nearby who has your codes can run your devices.
+#
+# The codes below are made up. Replace the examples with what tools/analyze_captures.py prints.
+
+substitutions:
+  # Keep these two lines even if you have no counter remote: rf-controller.yaml doesn't build
+  # without them. Only send_counter_button uses them, and the script prints both values. All
+  # counter buttons share this one pair.
+  counter_pulse_us: "300"
+  counter_check: "0x5"
+
+button:
+  # Fixed-code remote.
+  - platform: template
+    name: Example fixed light
+    icon: mdi:ceiling-fan-light
+    on_press:
+      - script.execute:
+          id: send_frame
+          code: "010110100101101001010001"
+          pulse_us: 350
+
+  # ESPHome's own sender, for protocols other than 1. It sends a sync before each frame and none
+  # after the last one.
+  - platform: template
+    name: Example fixed fan
+    icon: mdi:fan
+    on_press:
+      - remote_transmitter.transmit_rc_switch_raw:
+          code: "010110100101101001010010"
+          protocol: 2
+          repeat:
+            times: 6
+            wait_time: 0s
+
+  # Counter remote.
+  - platform: template
+    name: Example counter light
+    icon: mdi:ceiling-fan-light
+    on_press:
+      - script.execute:
+          id: send_counter_button
+          remote_id: 0x12345
+          btn: 0xB

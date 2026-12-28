@@ -1,0 +1,26 @@
+# Secrets, with backup copies
+secrets.yaml*
+.env
+
+# Your own codes and recordings: anyone who has them can run your devices
+my-buttons.yaml*
+captures/
+/*.txt
+*.log
+*.csv
+
+# ESPHome build output
+.esphome/
+build/
+
+# KiCad's own working files
+*.lck
+*.kicad_prl
+*-backups/
+
+# AI tooling
+.claude/
+
+# Python
+__pycache__/
+*.pyc

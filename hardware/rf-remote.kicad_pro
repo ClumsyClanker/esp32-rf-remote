@@ -1,0 +1,9 @@
+{
+  "meta": {
+    "filename": "rf-remote.kicad_pro",
+    "version": 1
+  },
+  "schematic": {
+    "page_layout_descr_file": "rf-remote.kicad_wks"
+  }
+}

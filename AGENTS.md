@@ -1,6 +1,6 @@
 # ESP32 RF remote
 
-Notes for AI agents. ESPHome config for a 433 MHz transmitter and receiver that lets Home Assistant copy simple remotes: a fixed code, or a code with a press counter. Ceiling fans are the author's own example. All codes in the repo are made up. It is adapted from a working build. The send paths, Learning mode and the transmitter's 3.3 V wiring have not been tried on hardware in this form.
+Notes for AI agents. ESPHome config for a 433 MHz transmitter and receiver that lets Home Assistant copy simple remotes: a fixed code, or a code with a press counter. Ceiling fans are the author's own example. All codes in the repo are made up. It is adapted from a working build. The send paths, Learning mode and the 3.3 V wiring of both radios have not been tried on hardware in this form.
 
 The receiver stays in the finished device, so the user can learn more remotes later with the same steps.
 
@@ -25,7 +25,7 @@ The receiver stays in the finished device, so the user can learn more remotes la
 
 | Pin | Use |
 |---|---|
-| GPIO3 | receiver data, through the level converter |
+| GPIO3 | receiver data (receiver on 3.3 V, so no level converter) |
 | GPIO4 | transmitter data, direct, with 10 kΩ to GND |
 | GPIO5, GPIO6 | I2C SDA, SCL (optional sensors) |
 | GPIO2, GPIO8, GPIO9 | strapping pins: leave them free |

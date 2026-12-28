@@ -8,7 +8,7 @@ Ceiling fans are the author's own example: one board runs several of them from o
 
 - every way of sending (`send_code`, `send_raw`, `send_counter_button` and ESPHome's own sender)
 - Learning mode and the recording steps
-- the transmitter on 3.3 V (the working build ran it on 5 V, which is over its rating)
+- both radios on 3.3 V (the working build ran them on 5 V through a level converter, which is over the transmitter's rating)
 
 Test it on your own device before you rely on it. It is a base to start from, not a finished product. Every code and ID here is made up, so you need to record your own remote. If you work with an AI agent, point it at [AGENTS.md](AGENTS.md).
 
@@ -33,7 +33,6 @@ Test it on your own device before you rely on it. It is a base to start from, no
 - ESP32-C3 SuperMini
 - RX470C 433 MHz receiver (a superheterodyne type; the very cheap green ones hear a lot less)
 - 433 MHz ASK/OOK transmitter that runs on 3.3 V. Ours is a WL102-341, rated 2.0 to 3.6 V.
-- 4-channel level converter, 3.3 V to 5 V, for the receiver's data
 - 10 kΩ resistor (4.7k to 47k works)
 - 2 spring antennas for 433 MHz, if the modules came without. A straight 17.3 cm (6.8 in) wire works too.
 - A USB-C data cable and a 5 V USB supply
@@ -49,10 +48,10 @@ The KiCad files are in [hardware/](hardware/).
 
 | From | To |
 |---|---|
-| 5 V | ESP32 `5V`, receiver `VCC`, level converter high side (`HV`) |
-| ESP32 `3V3` | transmitter `+` and `EN`, level converter low side (`LV`), air sensors |
+| 5 V | ESP32 `5V`, nothing else |
+| ESP32 `3V3` | transmitter `+` and `EN`, receiver `VCC`, air sensors |
 | GND | everything |
-| Receiver `DATA` | level converter, 5 V side to 3.3 V side, then ESP32 `GPIO3` |
+| Receiver `DATA` (either one) | ESP32 `GPIO3` |
 | ESP32 `GPIO4` | transmitter `DAT`, directly |
 | 10 kΩ resistor | between transmitter `DAT` and GND |
 | Antennas | `ANT` on each radio module |
@@ -64,11 +63,11 @@ The KiCad files are in [hardware/](hardware/).
 
 - **One power source at a time.** The breakout and the board's own USB port share the same 5 V. With both plugged in, one supply feeds back into the other, which can damage the board or your computer. Unplug one first.
 - **Never give a WL102-341 5 V.** Its limit is 3.6 V. For another transmitter, look up its rating.
-- The receiver's 5 V data must go through the level converter: the ESP32's pins take 3.3 V.
+- **Keep the receiver on 3.3 V too.** On 5 V its data would also be 5 V, and the ESP32's pins take 3.3 V. If yours only works on 5 V, put a level converter between its `DATA` and `GPIO3`.
 - Pin names differ between modules, so go by the print on yours. A 3-pin transmitter has no `EN`: leave that wire out. If yours has one, check in its datasheet that high means on.
 - Unplug the power before you take a module out or put it in.
 
-**Why the resistor on `DAT`:** the transmitter sends for as long as `DAT` is high. While the ESP32 restarts, is being flashed or has crashed, nothing drives that pin. If it floated high, the transmitter would send a steady signal and block 433 MHz nearby. The resistor should hold it low. We haven't measured this, so check yours: with a multimeter, `DAT` should read close to 0 V while you hold the board's `RST` button. Don't put the transmitter behind the level converter, because its pull-up resistors would hold `DAT` high.
+**Why the resistor on `DAT`:** the transmitter sends for as long as `DAT` is high. While the ESP32 restarts, is being flashed or has crashed, nothing drives that pin. If it floated high, the transmitter would send a steady signal and block 433 MHz nearby. The resistor should hold it low. We haven't measured this, so check yours: with a multimeter, `DAT` should read close to 0 V while you hold the board's `RST` button. Don't put a level converter in this line, because its pull-up resistors would hold `DAT` high.
 
 ## Case
 
@@ -175,7 +174,7 @@ One send still has to fit in 1 second: 32 bits at 400 µs allow at most 15 repea
 
 **The first press of a counter remote's button does nothing after a restart.** The board forgets the counter when it restarts and starts at 0, which the device may have seen last. Press again, or use the real remote once so the board can catch up.
 
-**Nothing in the log when you press.** Check that Learning mode is still on. Then check the receiver's 5 V, the level converter and the antenna, and hold the remote a meter (3 ft) away. Check that the remote really is 433 MHz.
+**Nothing in the log when you press.** Check that Learning mode is still on. Then check the receiver's 3.3 V, its `DATA` wire and the antenna, and hold the remote a meter (3 ft) away. Check that the remote really is 433 MHz.
 
 **"Last RF raw" changes but "Last RF code" doesn't.** Either the remote uses a format ESPHome doesn't decode, or it sends its code only once per press. The sensor waits for a repeat so that noise doesn't fill your history. Record the log and run the script on that: if every press is the same, it prints something you can use.
 

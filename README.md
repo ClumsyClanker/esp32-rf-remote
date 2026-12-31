@@ -12,7 +12,7 @@ Ceiling fans are the author's own example: one board runs several of them from o
 
 Test it on your own device before you rely on it. It is a base to start from, not a finished product. Every code and ID here is made up, so you need to record your own remote. If you work with an AI agent, point it at [AGENTS.md](AGENTS.md).
 
-<!-- VIDEO: put the link here -->
+**Watch the build:** [YouTube](https://www.youtube.com/shorts/OfivTmdlBBQ) · [Instagram](https://www.instagram.com/clumsyclanker/reel/Dhl9I2MA1TU/) · [TikTok](https://www.tiktok.com/@clumsyclanker)
 
 **Before you start**
 
@@ -181,6 +181,12 @@ One send still has to fit in 1 second: 32 bits at 400 µs allow at most 15 repea
 **Random codes when nobody presses anything.** That is noise or a neighbor. Lower `tolerance` in `rf-controller.yaml` a little.
 
 **The controller logs codes when it sends.** In Learning mode it hears its own transmitter. Don't send while you record.
+
+## More from Clumsy Clanker
+
+- [A 3D printed Master Sword that lights up](https://www.youtube.com/shorts/uT3IyWKW5Cw)
+- [Its battery pack, which took three tries](https://www.youtube.com/shorts/R-8F0XaWvcc)
+- [All the builds on YouTube](https://www.youtube.com/@ClumsyClanker)
 
 ## License
 

@@ -71,9 +71,9 @@ The KiCad files are in [hardware/](hardware/).
 
 ## Case
 
-Our case started as the [Scifi Container](https://www.printables.com/model/1035911-scifi-container) by Kmech Toys (CC BY-NC 4.0), cut in half, doubled, and held shut with magnets. Its files are not in this repo and the MIT license doesn't cover them.
+Our case started as the [Scifi Container](https://www.printables.com/model/1035911-scifi-container) by Kmech Toys (CC BY-NC 4.0), cut in half, doubled, and held shut with magnets.
 
-<!-- CASE: link to our remix here -->
+**Print it:** [DIY ESP32 RF box on Printables](https://www.printables.com/model/1991548-diy-esp32-rf-box-scifi-container-remix) (base and lid, CC BY-NC-SA 4.0). The files are not in this repo and the MIT license doesn't cover them.
 
 ## Flash it
 
